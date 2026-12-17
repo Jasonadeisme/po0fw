@@ -225,6 +225,19 @@ function runSharedClient({
   assert.match(jsonErrRes.notifications[0].body, /HTTP 400: serviceId is required/);
   assert.doesNotMatch(jsonErrRes.notifications[0].body, /undefined/);
 
+  // 429 服务端限流不得重试，避免触发雪球式封禁
+  const rateLimitRes = await runSharedClient({
+    envType: "surge",
+    argument: "tokens=pgnfw_ratelimit",
+    responder: () => ({
+      status: 429,
+      body: JSON.stringify({ code: 429, message: "Too many firewall update attempts." }),
+    }),
+  });
+  assert.equal(rateLimitRes.requests.length, 1);
+  assert.match(rateLimitRes.done.content, /HTTP 429: Too many firewall update attempts\./);
+  assert.doesNotMatch(rateLimitRes.done.content, /已重试/);
+
   // 畸形百分号编码不得抛未捕获 URIError，且非法槽位 @abc 必须显式报错
   const malformedRes = await runSharedClient({
     envType: "surge",
@@ -285,6 +298,19 @@ function runSharedClient({
       })
     );
     assert.equal(notices.length, 2);
+
+    // Egern 遇到 429 限流不得重试（仅请求 1 次）
+    const before429Calls = callCount;
+    await egernMain(
+      makeCtx("pgnfw_eg429", () => {
+        throw new Error(
+          'HTTP error! status: 429, body: {"code":429,"message":"Too many firewall update attempts."}'
+        );
+      })
+    );
+    assert.equal(callCount - before429Calls, 1);
+    assert.match(notices[notices.length - 1].body, /HTTP 429:/);
+    assert.doesNotMatch(notices[notices.length - 1].body, /已重试/);
 
     // 恢复正常后弹一次成功通知，随后例行相同状态保持静默
     notices.length = 0;

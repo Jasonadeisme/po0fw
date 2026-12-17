@@ -157,7 +157,8 @@ var HTTP_RETRY_DELAY_MS = 1500;
 // 几秒后同一 token 即成功。规范 JSON 错误（如 token 无效 {"code":400,...}）不重试。
 function isRetryableServerError(r) {
   if (!r || !r.status) return false;
-  if (r.status >= 500 || r.status === 429) return true;
+  if (r.status === 429) return false; // 触发服务端限流，立即重试会加重限流
+  if (r.status >= 500) return true;
   if (r.status >= 200 && r.status < 300) return false;
   if (r.status === 403) return false; // 槽位冲突，重试无意义
   try {

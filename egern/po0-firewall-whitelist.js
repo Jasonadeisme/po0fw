@@ -92,7 +92,8 @@ const HTTP_RETRY_DELAY_MS = 1500;
 
 function isRetryableServerError(status, text) {
   if (!status) return false;
-  if (status >= 500 || status === 429) return true;
+  if (status === 429) return false; // 触发服务端限流，立即重试会加重限流
+  if (status >= 500) return true;
   if (status >= 200 && status < 300) return false;
   if (status === 403) return false; // 槽位冲突，重试无意义
   try {
