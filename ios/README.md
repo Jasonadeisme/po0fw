@@ -26,7 +26,7 @@ po0 加白只是一个 HTTP POST 请求，iOS / macOS 自带的「快捷指令�
 
 1. 打开「快捷指令」App → 新建快捷指令
 2. 添加操作：`获取 URL 内容`
-   - URL：`https://124.221.69.228/api/firewall/pgnfw_你的token/add`
+   - URL：`https://<官方IP>/api/firewall/pgnfw_你的token/add`（完整地址从 po0 控制台防火墙卡片「复制添加脚本」里复制，或在 [po0fw.uuuz.de](https://po0fw.uuuz.de/) 粘贴 token 生成）
    - 展开选项：方法选 **POST**
 3. 命名为 `po0加白`，完成
 
@@ -44,4 +44,4 @@ po0 加白只是一个 HTTP POST 请求，iOS / macOS 自带的「快捷指令�
 ### 多机器 / 固定槽位
 
 - **多台机器**：在快捷指令里依次添加多个「获取 URL 内容」操作，各填一台机器的 token
-- **固定槽位**：URL 末尾加 `?slot=0`（如 `https://124.221.69.228/api/firewall/pgnfw_你的token/add?slot=0`）
+- **固定槽位**：URL 末尾加 `?slot=0`（如 `https://<官方IP>/api/firewall/pgnfw_你的token/add?slot=0`）
