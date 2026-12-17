@@ -133,8 +133,9 @@ function runSharedClient({
   });
 }
 
-// 1. 测试 Surge / Shadowrocket / Loon / QX 的 timeout 单位与 ObjC 桥接调用安全
+// 1. 测试 Surge / Shadowrocket / Loon / QX 的 timeout 单位、ObjC 桥接安全、先 GET 后 POST 与双入口分流
 {
+  // 1a. 已在白名单内：仅发只读 GET（零 POST 写入）；固定槽位 @0 只打主入口，不带槽位检查双入口
   const srRes = await runSharedClient({
     envType: "shadowrocket",
     argument: '"tokens=pgnfw_sr1@0|pgnfw_sr2"',
@@ -149,13 +150,87 @@ function runSharedClient({
       }),
     }),
   });
-  assert.equal(srRes.requests.length, 2);
+  assert.equal(srRes.requests.length, 3);
+  assert.ok(srRes.requests.every((r) => r.method === "GET"));
   assert.equal(srRes.requests[0].timeout, 15);
-  assert.match(srRes.requests[0].url, /\/pgnfw_sr1\/add\?slot=0$/);
-  assert.match(srRes.requests[1].url, /\/pgnfw_sr2\/add$/);
+  assert.match(srRes.requests[0].url, /^https:\/\/124\.221\.69\.228\/api\/firewall\/pgnfw_sr1$/);
+  assert.match(srRes.requests[1].url, /^https:\/\/124\.221\.69\.228\/api\/firewall\/pgnfw_sr2$/);
+  assert.match(srRes.requests[2].url, /^https:\/\/43\.142\.1\.200\/api\/firewall\/pgnfw_sr2$/);
   assert.equal(srRes.done.icon, "checkmark.shield");
   assert.match(srRes.done.title, /📶/);
   assert.equal(srRes.notifications.length, 1);
+
+  // 1b. 校园网双出口场景：主入口 124.221.69.228 看到联通出口（已在白名单，跳过 POST），
+  //     备用入口 43.142.1.200 看到教育网出口（不在白名单，自动补发 1 次 POST /add）
+  const dualRes = await runSharedClient({
+    envType: "surge",
+    argument: "tokens=pgnfw_dual",
+    responder: (opts) => {
+      if (opts.url.startsWith("https://124.221.69.228/")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            enabled: true,
+            currentIp: "113.57.237.0/24",
+            limit: 6,
+            whitelist: [{ ip: "113.57.237.0/24", slot: null }],
+          }),
+        };
+      }
+      if (opts.url.endsWith("/add")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            enabled: true,
+            currentIp: "218.197.141.0/24",
+            limit: 6,
+            whitelist: [
+              { ip: "113.57.237.0/24", slot: null },
+              { ip: "218.197.141.0/24", slot: null },
+            ],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          enabled: true,
+          currentIp: "218.197.141.0/24",
+          limit: 6,
+          whitelist: [{ ip: "113.57.237.0/24", slot: null }],
+        }),
+      };
+    },
+  });
+  assert.equal(dualRes.requests.length, 3);
+  assert.equal(dualRes.requests[0].method, "GET");
+  assert.equal(dualRes.requests[1].method, "GET");
+  assert.equal(dualRes.requests[2].method, "POST");
+  assert.match(dualRes.requests[2].url, /^https:\/\/43\.142\.1\.200\/api\/firewall\/pgnfw_dual\/add$/);
+  assert.equal(dualRes.done.icon, "checkmark.shield");
+  assert.match(dualRes.done.title, /113\.57\.237\.0\/24 \+ 218\.197\.141\.0\/24/);
+  assert.match(dualRes.done.content, /113\.57\.237\.0\/24 ←/);
+  assert.match(dualRes.done.content, /218\.197\.141\.0\/24 ←/);
+
+  // 1c. 固定槽位 @0 且未在白名单：仅向主入口 124.221.69.228 发 GET + POST /add?slot=0，不碰备入口
+  const pinAddRes = await runSharedClient({
+    envType: "surge",
+    argument: "tokens=pgnfw_pin@0",
+    responder: (opts) => ({
+      status: 200,
+      body: JSON.stringify({
+        enabled: true,
+        currentIp: "61.242.134.0/24",
+        limit: 6,
+        whitelist: opts.url.includes("/add?slot=0") ? [{ ip: "61.242.134.0/24", slot: 0 }] : [],
+      }),
+    }),
+  });
+  assert.equal(pinAddRes.requests.length, 2);
+  assert.equal(pinAddRes.requests[0].method, "GET");
+  assert.equal(pinAddRes.requests[1].method, "POST");
+  assert.match(pinAddRes.requests[1].url, /^https:\/\/124\.221\.69\.228\/api\/firewall\/pgnfw_pin\/add\?slot=0$/);
+  assert.equal(pinAddRes.done.icon, "checkmark.shield");
 
   // 相同状态第二次运行应保持安静（不弹重复通知）
   const srRes2 = await runSharedClient({
@@ -191,11 +266,11 @@ function runSharedClient({
   assert.equal(loonRes.requests[0].timeout, 15000);
 }
 
-// 2. 测试瞬时裸 400 "Error" 重试自愈、规范 JSON 400 确定性报错（不再出现 0/undefined）与畸形 % 参数容错
+// 2. 测试瞬时裸 400 "Error" 重试自愈、规范 JSON 400 确定性报错（不再出现 0/undefined）、429 不重试与畸形 % 参数容错
 {
   const retryRes = await runSharedClient({
     envType: "surge",
-    argument: "tokens=pgnfw_transient",
+    argument: "tokens=pgnfw_transient@0",
     responder: (_opts, n) =>
       n < 3
         ? { status: 400, body: "Error" }
@@ -205,7 +280,7 @@ function runSharedClient({
               enabled: true,
               currentIp: "192.0.2.0/24",
               limit: 5,
-              whitelist: [{ ip: "192.0.2.0/24", slot: null }],
+              whitelist: [{ ip: "192.0.2.0/24", slot: 0 }],
             }),
           },
   });
@@ -264,7 +339,7 @@ function runSharedClient({
     const notices = [];
     let callCount = 0;
 
-    const makeCtx = (tokens, handler) => ({
+    const makeCtx = (tokens, handler, getHandler) => ({
       env: { tokens },
       device: { cellular: { carrier: "CMCC" }, wifi: {} },
       storage: {
@@ -275,9 +350,13 @@ function runSharedClient({
       },
       notify: (n) => notices.push(n),
       http: {
+        async get(url) {
+          callCount++;
+          return (getHandler || handler)(url, callCount, "GET");
+        },
         async post(url) {
           callCount++;
-          return handler(url, callCount);
+          return handler(url, callCount, "POST");
         },
       },
     });
@@ -311,6 +390,61 @@ function runSharedClient({
     assert.equal(callCount - before429Calls, 1);
     assert.match(notices[notices.length - 1].body, /HTTP 429:/);
     assert.doesNotMatch(notices[notices.length - 1].body, /已重试/);
+
+    // Egern 校园网双出口：主入口 GET 命中跳过写，备入口 GET 未命中补发 POST /add
+    notices.length = 0;
+    const egMethods = [];
+    await egernMain(
+      makeCtx(
+        "pgnfw_egdual",
+        async (url, _n, method) => {
+          egMethods.push(`${method} ${url}`);
+          if (url.startsWith("https://124.221.69.228/")) {
+            return {
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  enabled: true,
+                  currentIp: "113.57.237.0/24",
+                  limit: 6,
+                  whitelist: [{ ip: "113.57.237.0/24", slot: null }],
+                }),
+            };
+          }
+          if (method === "POST") {
+            return {
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  enabled: true,
+                  currentIp: "218.197.141.0/24",
+                  limit: 6,
+                  whitelist: [
+                    { ip: "113.57.237.0/24", slot: null },
+                    { ip: "218.197.141.0/24", slot: null },
+                  ],
+                }),
+            };
+          }
+          return {
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                enabled: true,
+                currentIp: "218.197.141.0/24",
+                limit: 6,
+                whitelist: [{ ip: "113.57.237.0/24", slot: null }],
+              }),
+          };
+        }
+      )
+    );
+    assert.deepEqual(egMethods, [
+      "GET https://124.221.69.228/api/firewall/pgnfw_egdual",
+      "GET https://43.142.1.200/api/firewall/pgnfw_egdual",
+      "POST https://43.142.1.200/api/firewall/pgnfw_egdual/add",
+    ]);
+    assert.match(notices[0].subtitle, /113\.57\.237\.0\/24 \+ 218\.197\.141\.0\/24/);
 
     // 恢复正常后弹一次成功通知，随后例行相同状态保持静默
     notices.length = 0;

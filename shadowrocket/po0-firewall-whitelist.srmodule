@@ -4,6 +4,7 @@
 #!homepage=https://jasonadeisme.github.io/po0fw/
 
 [Rule]
+IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
 IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
 
 [Script]

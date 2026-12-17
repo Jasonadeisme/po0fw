@@ -7,6 +7,7 @@ category: po0
 icon: https://jasonadeisme.github.io/po0fw/icons/po0fw.png
 
 rules:
+  - IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
   - IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
 
 http:
@@ -26,7 +27,7 @@ cron:
 
 tiles:
   - name: po0-fw
-    interval: 300
+    interval: 600
     title: po0 防火墙加白
     content: 点击刷新
     argument: tokens=

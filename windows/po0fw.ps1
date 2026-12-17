@@ -134,10 +134,14 @@ function Invoke-Po0fwApi {
     }
 }
 
-if (-not $ApiBase) {
-    $ApiBase = "https://43.142.1.200/api/firewall"
+if ($ApiBase) {
+    $ApiBases = @($ApiBase -split '[,|\s]+' | Where-Object { $_ -ne "" } | ForEach-Object { $_.TrimEnd('/') })
+} else {
+    $ApiBases = @(
+        "https://124.221.69.228/api/firewall",
+        "https://43.142.1.200/api/firewall"
+    )
 }
-$ApiBase = $ApiBase.TrimEnd('/')
 
 $confPath = Join-Path $env:ProgramData "po0fw\po0fw.conf"
 if (-not $Tokens -and (Test-Path -LiteralPath $confPath)) {
@@ -188,117 +192,210 @@ foreach ($rawEntry in $rawEntries) {
         $slot = [string]([int]$slot)
     }
 
-    if ($Status) {
-        # 只读端点：GET <base>/<token>（不带 /add）。
-        $r = Invoke-Po0fwApi -Method "GET" -Uri "$ApiBase/$tok"
-    } else {
-        $url = "$ApiBase/$tok/add"
-        if ($null -ne $slot -and $slot -ne "") { $url += "?slot=$slot" }
-        $r = Invoke-Po0fwApi -Method "POST" -Uri $url
-    }
+    $seenIps = @()
+    $anyBaseOk = $false
+    $tokenFailed = $false
+    $hardStop = $false
 
-    $verb = if ($Status) { "查询失败" } else { "请求失败" }
-    $retryNote = if ($r.RetriesExhausted) { "（已重试 3 次）" } else { "" }
-
-    if ($r.NetError) {
-        Write-Po0fwLog "#$idx $short… ❌ ${verb}: $($r.NetError)"
-        $fail = $true
-        continue
-    }
-    if (-not $Status -and $r.StatusCode -eq 403) {
-        Write-Po0fwLog "#$idx $short… ❌ 槽位冲突：本机 IP 已在其它槽位，请先去控制台删除旧槽位"
-        $fail = $true
-        continue
-    }
-    if ($r.StatusCode -ge 400) {
-        $errDetail = if ($r.Data -and $r.Data.message) {
-            $r.Data.message
-        } elseif ($r.Data -and $r.Data.error) {
-            $r.Data.error
-        } elseif ($r.Body -and $r.Body.Trim()) {
-            $r.Body.Trim()
-        } else {
-            "无响应体"
-        }
-        Write-Po0fwLog "#$idx $short… ❌ ${verb} (HTTP $($r.StatusCode)): ${errDetail}${retryNote}"
-        $fail = $true
-        continue
-    }
-    if ($null -eq $r.Data -or $null -eq $r.Data.PSObject.Properties["whitelist"]) {
-        $rawBody = if ($r.Body -and $r.Body.Trim()) { $r.Body.Trim() } else { "无响应体" }
-        Write-Po0fwLog "#$idx $short… ❌ ${verb}: 响应异常 ${rawBody}${retryNote}"
-        $fail = $true
-        continue
-    }
-
-    $res = $r.Data
-    $cur = [string]$res.currentIp
-    $whitelist = @()
-    if ($null -ne $res.whitelist) { $whitelist = @($res.whitelist) }
-    $inList = $false
-    $matchedSlot = $null
-    foreach ($item in $whitelist) {
-        $itemIp = if ($item -is [string]) { $item } else { [string]$item.ip }
-        if (Test-SameC24 -A $itemIp -B $cur) {
-            $inList = $true
-            if (-not ($item -is [string]) -and $null -ne $item.slot) {
-                $matchedSlot = [string]$item.slot
-            }
+    foreach ($base in $ApiBases) {
+        if (-not $Status -and $null -ne $slot -and $slot -ne "" -and ($anyBaseOk -or $hardStop)) {
             break
         }
-    }
 
-    if ($Status) {
-        $limit = if ($res.limit) { $res.limit } else { 5 }
-        $currentDisplay = if ($cur) { $cur } else { '未知' }
-        Write-Po0fwLog "#$idx $short… 当前出口 $currentDisplay"
-        if ($res.enabled -eq $false) {
-            Write-Po0fwLog "#$idx $short… ⚠️  防火墙未启用"
-            $fail = $true
+        $r = Invoke-Po0fwApi -Method "GET" -Uri "$base/$tok"
+        $verb = if ($Status) { "查询失败" } else { "请求失败" }
+        $retryNote = if ($r.RetriesExhausted) { "（已重试 3 次）" } else { "" }
+
+        if ($r.NetError) {
+            Write-Po0fwLog "#$idx $short… ⚠️ 入口 $base ${verb}: $($r.NetError)"
             continue
         }
-        $n = 0
-        foreach ($e in $whitelist) {
-            $eIp = if ($e -is [string]) { $e } else { [string]$e.ip }
-            $eSlot = if ($e -is [string]) { $null } else { $e.slot }
-            $mark = if (Test-SameC24 -A $eIp -B $cur) { '->' } else { '  ' }
-            $kind = if ($null -eq $eSlot) {
-                '(普通，参与 FIFO 淘汰)'
+        if ($r.StatusCode -ge 400) {
+            $errDetail = if ($r.Data -and $r.Data.message) {
+                $r.Data.message
+            } elseif ($r.Data -and $r.Data.error) {
+                $r.Data.error
+            } elseif ($r.Body -and $r.Body.Trim()) {
+                $r.Body.Trim()
             } else {
-                "(固定槽位 $eSlot，不淘汰)"
+                "无响应体"
             }
-            Write-Po0fwLog "    $mark $eIp  $kind"
-            $n++
+            Write-Po0fwLog "#$idx $short… ❌ ${verb} (HTTP $($r.StatusCode)): ${errDetail}${retryNote}"
+            if ($r.StatusCode -eq 429 -or $r.StatusCode -eq 400) {
+                $tokenFailed = $true
+                break
+            }
+            continue
         }
-        if ($n -eq 0) { Write-Po0fwLog "    (白名单为空)" }
-        Write-Po0fwLog "    共 $n/$limit 个网段占用"
+        if ($null -eq $r.Data -or $null -eq $r.Data.PSObject.Properties["whitelist"]) {
+            $rawBody = if ($r.Body -and $r.Body.Trim()) { $r.Body.Trim() } else { "无响应体" }
+            Write-Po0fwLog "#$idx $short… ❌ ${verb}: 响应异常 ${rawBody}${retryNote}"
+            continue
+        }
+
+        $res = $r.Data
+        $cur = [string]$res.currentIp
+        $dupCur = $false
+        foreach ($sip in $seenIps) {
+            if ($cur -and (Test-SameC24 -A $sip -B $cur)) {
+                $dupCur = $true
+                break
+            }
+        }
+        if ($dupCur) {
+            $anyBaseOk = $true
+            continue
+        }
+
+        $whitelist = @()
+        if ($null -ne $res.whitelist) { $whitelist = @($res.whitelist) }
+        $inList = $false
+        $matchedSlot = $null
+        foreach ($item in $whitelist) {
+            $itemIp = if ($item -is [string]) { $item } else { [string]$item.ip }
+            if (Test-SameC24 -A $itemIp -B $cur) {
+                $inList = $true
+                if (-not ($item -is [string]) -and $null -ne $item.slot) {
+                    $matchedSlot = [string]$item.slot
+                }
+                break
+            }
+        }
+
+        if ($Status) {
+            $anyBaseOk = $true
+            if ($cur) { $seenIps += $cur }
+            $limit = if ($res.limit) { $res.limit } else { 5 }
+            $currentDisplay = if ($cur) { $cur } else { '未知' }
+            Write-Po0fwLog "#$idx $short… 当前出口 $currentDisplay"
+            if ($res.enabled -eq $false) {
+                Write-Po0fwLog "#$idx $short… ⚠️  防火墙未启用"
+                $tokenFailed = $true
+                break
+            }
+            $n = 0
+            foreach ($e in $whitelist) {
+                $eIp = if ($e -is [string]) { $e } else { [string]$e.ip }
+                $eSlot = if ($e -is [string]) { $null } else { $e.slot }
+                $mark = if (Test-SameC24 -A $eIp -B $cur) { '->' } else { '  ' }
+                $kind = if ($null -eq $eSlot) {
+                    '(普通，参与 FIFO 淘汰)'
+                } else {
+                    "(固定槽位 $eSlot，不淘汰)"
+                }
+                Write-Po0fwLog "    $mark $eIp  $kind"
+                $n++
+            }
+            if ($n -eq 0) { Write-Po0fwLog "    (白名单为空)" }
+            Write-Po0fwLog "    共 $n/$limit 个网段占用"
+            if ($inList) {
+                Write-Po0fwLog "#$idx $short… ✅ 当前出口已在白名单"
+            } else {
+                Write-Po0fwLog "#$idx $short… ⚠️  当前出口不在白名单（status 不会自动加白，需要时请跑不带 -Status 的命令）"
+                $tokenFailed = $true
+            }
+            continue
+        }
+
+        if ($res.enabled -eq $false) {
+            Write-Po0fwLog "#$idx $short… ⚠️  防火墙未启用"
+            $tokenFailed = $true
+            $hardStop = $true
+            break
+        }
+
+        $needPost = (-not $inList) -or ($null -ne $slot -and $slot -ne "" -and $matchedSlot -ne $slot)
+        if (-not $needPost) {
+            $anyBaseOk = $true
+            if ($cur) { $seenIps += $cur }
+            if ($null -ne $matchedSlot -and $matchedSlot -ne "") {
+                Write-Po0fwLog "#$idx $short… ✅ 出口 $cur 已在白名单 (槽位 $matchedSlot，跳过写入)"
+            } else {
+                Write-Po0fwLog "#$idx $short… ✅ 出口 $cur 已在白名单（跳过写入）"
+            }
+            continue
+        }
+
+        $url = "$base/$tok/add"
+        if ($null -ne $slot -and $slot -ne "") { $url += "?slot=$slot" }
+        $r = Invoke-Po0fwApi -Method "POST" -Uri $url
+        $retryNote = if ($r.RetriesExhausted) { "（已重试 3 次）" } else { "" }
+
+        if ($r.NetError) {
+            Write-Po0fwLog "#$idx $short… ❌ 请求失败: $($r.NetError)"
+            $tokenFailed = $true
+            continue
+        }
+        if ($r.StatusCode -eq 403) {
+            Write-Po0fwLog "#$idx $short… ❌ 槽位冲突：本机 IP 已在其它槽位，请先去控制台删除旧槽位"
+            $tokenFailed = $true
+            $hardStop = $true
+            continue
+        }
+        if ($r.StatusCode -ge 400) {
+            $errDetail = if ($r.Data -and $r.Data.message) {
+                $r.Data.message
+            } elseif ($r.Data -and $r.Data.error) {
+                $r.Data.error
+            } elseif ($r.Body -and $r.Body.Trim()) {
+                $r.Body.Trim()
+            } else {
+                "无响应体"
+            }
+            Write-Po0fwLog "#$idx $short… ❌ 请求失败 (HTTP $($r.StatusCode)): ${errDetail}${retryNote}"
+            $tokenFailed = $true
+            if ($r.StatusCode -eq 429 -or $r.StatusCode -eq 400) { break }
+            continue
+        }
+        if ($null -eq $r.Data -or $null -eq $r.Data.PSObject.Properties["whitelist"]) {
+            $rawBody = if ($r.Body -and $r.Body.Trim()) { $r.Body.Trim() } else { "无响应体" }
+            Write-Po0fwLog "#$idx $short… ❌ 请求失败: 响应异常 ${rawBody}${retryNote}"
+            $tokenFailed = $true
+            continue
+        }
+
+        $res = $r.Data
+        if ($res.enabled -eq $false) {
+            Write-Po0fwLog "#$idx $short… ⚠️  防火墙未启用"
+            $tokenFailed = $true
+            $hardStop = $true
+            break
+        }
+        $cur = [string]$res.currentIp
+        $whitelist = @()
+        if ($null -ne $res.whitelist) { $whitelist = @($res.whitelist) }
+        $inList = $false
+        $matchedSlot = $null
+        foreach ($item in $whitelist) {
+            $itemIp = if ($item -is [string]) { $item } else { [string]$item.ip }
+            if (Test-SameC24 -A $itemIp -B $cur) {
+                $inList = $true
+                if (-not ($item -is [string]) -and $null -ne $item.slot) {
+                    $matchedSlot = [string]$item.slot
+                }
+                break
+            }
+        }
+
         if ($inList) {
-            Write-Po0fwLog "#$idx $short… ✅ 当前出口已在白名单"
+            $anyBaseOk = $true
+            if ($cur) { $seenIps += $cur }
+            if ($null -ne $slot -and $slot -ne "" -and $matchedSlot -ne $slot) {
+                $actual = if ($null -ne $matchedSlot) { $matchedSlot } else { "null" }
+                Write-Po0fwLog "#$idx $short… ⚠️  出口 $cur 已在白名单，但固定槽位 @$slot 未生效 (实际=$actual)"
+                $tokenFailed = $true
+            } elseif ($null -ne $matchedSlot -and $matchedSlot -ne "") {
+                Write-Po0fwLog "#$idx $short… ✅ 出口 $cur 已在白名单 (槽位 $matchedSlot)"
+            } else {
+                Write-Po0fwLog "#$idx $short… ✅ 出口 $cur 已在白名单"
+            }
         } else {
-            Write-Po0fwLog "#$idx $short… ⚠️  当前出口不在白名单（status 不会自动加白，需要时请跑不带 -Status 的命令）"
-            $fail = $true
+            Write-Po0fwLog "#$idx $short… ❌ 加白未生效 (currentIp=$cur)"
+            $tokenFailed = $true
         }
-        continue
     }
 
-    if ($res.enabled -eq $false) {
-        Write-Po0fwLog "#$idx $short… ⚠️  防火墙未启用"
-        $fail = $true
-        continue
-    }
-
-    if ($inList) {
-        if ($null -ne $slot -and $slot -ne "" -and $matchedSlot -ne $slot) {
-            $actual = if ($null -ne $matchedSlot) { $matchedSlot } else { "null" }
-            Write-Po0fwLog "#$idx $short… ⚠️  出口 $cur 已在白名单，但固定槽位 @$slot 未生效 (实际=$actual)"
-            $fail = $true
-        } elseif ($null -ne $matchedSlot -and $matchedSlot -ne "") {
-            Write-Po0fwLog "#$idx $short… ✅ 出口 $cur 已在白名单 (槽位 $matchedSlot)"
-        } else {
-            Write-Po0fwLog "#$idx $short… ✅ 出口 $cur 已在白名单"
-        }
-    } else {
-        Write-Po0fwLog "#$idx $short… ❌ 加白未生效 (currentIp=$cur)"
+    if (-not $anyBaseOk -or $tokenFailed) {
         $fail = $true
     }
 }

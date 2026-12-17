@@ -13,10 +13,13 @@
 #   /etc/po0fw.conf 或 ~/.config/po0fw/po0fw.conf
 #   内容示例: PO0FW_TOKENS="pgnfw_xxx,pgnfw_yyy@0"
 #
-# API 说明: 使用 po0 官方 IP 直连端点（Let's Encrypt IP 证书）。
-#   POST https://43.142.1.200/api/firewall/<token>/add[?slot=N]
-# 服务端按来源 IP 自动识别出口 /24 网段并幂等加白（重复不占坑、不推进淘汰），
-# 因此本脚本无需自行探测出口 IP，也无需给任何域名配置代理直连分流。
+# API 说明: 使用 po0 双官方国内 IP 直连端点（Let's Encrypt IP 证书）。
+#   主入口: https://124.221.69.228/api/firewall
+#   备入口: https://43.142.1.200/api/firewall
+# 采用“先只读 GET 查状态，未加白再 POST /add”策略：
+#   - 多出口网络（如校园网/企业网）下，不带 @slot 会同时检测两条入口并补白不同出口；
+#   - 单出口或已在白名单时零写入，避免多端 10 分钟轮询撞 HTTP 429 限流；
+#   - 带 @slot 固定槽位时优先走主入口，主入口不可达再自动故障转移到备用入口。
 
 set -u
 
@@ -227,7 +230,11 @@ if [ -z "$TOKENS" ] || [ -z "$API_BASE" ]; then
   [ -z "$TOKENS" ] && TOKENS="$CONF_TOKENS"
   [ -z "$API_BASE" ] && API_BASE="$CONF_API"
 fi
-API_BASE="${API_BASE:-https://43.142.1.200/api/firewall}"
+if [ -n "$API_BASE" ]; then
+  API_BASES=$(printf '%s' "$API_BASE" | tr ',|' '  ')
+else
+  API_BASES="https://124.221.69.228/api/firewall https://43.142.1.200/api/firewall"
+fi
 
 if [ -z "$TOKENS" ]; then
   printf 'po0fw: 未配置 token。请设置 PO0FW_TOKENS 或写入 %s\n' "$CONF" >&2
@@ -464,46 +471,156 @@ for entry in $NORMALIZED_TOKENS; do
   fi
 
   if [ "$MODE" = "status" ]; then
-    # 只读端点：GET <base>/<token>（不带 /add）。
-    # 切勿改回 POST .../add —— 当前 IP 不在白名单时，add 会真的写入并
-    # 占掉一个 FIFO 坑位、顶掉最旧记录，status 必须只看不改。
-    http_request "GET" "$API_BASE/$tok"
+    # 只读端点：依次对双官方入口发 GET <base>/<token>（不带 /add），发现双出口时一并展示。
+    seen_status_ips=""
+    any_status_ok=0
+    status_all_hit=1
+    for base in $API_BASES; do
+      base=${base%/}
+      http_request "GET" "$base/$tok"
+      norm=$(normalize_json "$HTTP_BODY")
+      retry_note=""
+      [ "$HTTP_RETRIES_EXHAUSTED" = "1" ] && retry_note="（已重试 ${HTTP_RETRY} 次）"
+
+      if [ -n "$HTTP_ERR" ]; then
+        log "#$IDX ${short}… ❌ 查询失败 ($base): $HTTP_ERR"
+        continue
+      fi
+      if [ "$HTTP_CODE" -ge 400 ] 2>/dev/null; then
+        err_msg=$(json_error_message "$norm")
+        detail="${err_msg:-${norm:-无响应体}}"
+        log "#$IDX ${short}… ❌ 查询失败 (HTTP $HTTP_CODE): ${detail}${retry_note}"
+        continue
+      fi
+      if ! printf '%s\n' "$norm" | grep -q '"whitelist"'; then
+        log "#$IDX ${short}… ❌ 查询失败: ${norm:-无响应体}${retry_note}"
+        continue
+      fi
+
+      any_status_ok=1
+      cur=$(json_current_ip "$norm")
+      dup_cur=0
+      for sip in $seen_status_ips; do
+        if [ -n "$cur" ] && same_c24 "$sip" "$cur"; then
+          dup_cur=1
+          break
+        fi
+      done
+      if [ "$dup_cur" = "1" ]; then
+        continue
+      fi
+      [ -n "$cur" ] && seen_status_ips="${seen_status_ips:+$seen_status_ips }$cur"
+
+      limit=$(json_limit "$norm")
+      [ -z "$limit" ] && limit=5
+      log "#$IDX ${short}… 当前出口 ${cur:-未知}"
+
+      if json_is_disabled "$norm"; then
+        log "#$IDX ${short}… ⚠️  防火墙未启用"
+        status_all_hit=0
+        break
+      fi
+
+      n=0
+      hit=0
+      entries=$(json_whitelist_entries "$norm")
+      OLDIFS=$IFS
+      IFS='
+'
+      for line in $entries; do
+        IFS=$OLDIFS
+        ip=${line%% *}
+        slotv=${line##* }
+        mark="  "
+        if [ -n "$cur" ] && same_c24 "$ip" "$cur"; then
+          mark="->"
+          hit=1
+        fi
+        case "$slotv" in
+          null|"") log "    $mark $ip  (普通，参与 FIFO 淘汰)" ;;
+          *)       log "    $mark $ip  (固定槽位 ${slotv}，不淘汰)" ;;
+        esac
+        n=$((n + 1))
+        IFS='
+'
+      done
+      IFS=$OLDIFS
+      [ "$n" -eq 0 ] && log "    (白名单为空)"
+      log "    共 $n/$limit 个网段占用"
+      if [ "$hit" = "1" ]; then
+        log "#$IDX ${short}… ✅ 当前出口已在白名单"
+      else
+        log "#$IDX ${short}… ⚠️  当前出口不在白名单（status 不会自动加白，需要时请跑 po0fw）"
+        status_all_hit=0
+      fi
+    done
+    if [ "$any_status_ok" = "0" ] || [ "$status_all_hit" = "0" ]; then
+      FAIL=1
+    fi
+    continue
+  fi
+
+  # 默认加白模式：双官方入口 + 先只读 GET 查状态，未加白（或槽位不匹配）才 POST /add
+  seen_applied_ips=""
+  any_base_ok=0
+  token_failed=0
+  hard_stop=0
+  for base in $API_BASES; do
+    base=${base%/}
+    # 固定槽位（@N）只能钉 1 个 C 段：主入口一旦成功或确定性失败即停止，仅故障时切备入口
+    if [ -n "$slot" ] && [ "$any_base_ok" = "1" ]; then
+      break
+    fi
+    if [ -n "$slot" ] && [ "$hard_stop" = "1" ]; then
+      break
+    fi
+
+    http_request "GET" "$base/$tok"
     norm=$(normalize_json "$HTTP_BODY")
     retry_note=""
     [ "$HTTP_RETRIES_EXHAUSTED" = "1" ] && retry_note="（已重试 ${HTTP_RETRY} 次）"
 
     if [ -n "$HTTP_ERR" ]; then
-      log "#$IDX ${short}… ❌ 查询失败: $HTTP_ERR"
-      FAIL=1
+      log "#$IDX ${short}… ⚠️ 入口 $base 查询失败: $HTTP_ERR"
       continue
     fi
     if [ "$HTTP_CODE" -ge 400 ] 2>/dev/null; then
       err_msg=$(json_error_message "$norm")
       detail="${err_msg:-${norm:-无响应体}}"
-      log "#$IDX ${short}… ❌ 查询失败 (HTTP $HTTP_CODE): ${detail}${retry_note}"
-      FAIL=1
+      log "#$IDX ${short}… ❌ 请求失败 (HTTP $HTTP_CODE): ${detail}${retry_note}"
+      if [ "$HTTP_CODE" = "429" ] || [ "$HTTP_CODE" = "400" ]; then
+        token_failed=1
+        break
+      fi
       continue
     fi
     if ! printf '%s\n' "$norm" | grep -q '"whitelist"'; then
-      log "#$IDX ${short}… ❌ 查询失败: ${norm:-无响应体}${retry_note}"
-      FAIL=1
+      log "#$IDX ${short}… ❌ 请求失败: ${norm:-无响应体}${retry_note}"
       continue
+    fi
+    if json_is_disabled "$norm"; then
+      log "#$IDX ${short}… ⚠️  防火墙未启用"
+      token_failed=1
+      hard_stop=1
+      break
     fi
 
     cur=$(json_current_ip "$norm")
-    limit=$(json_limit "$norm")
-    [ -z "$limit" ] && limit=5
-    log "#$IDX ${short}… 当前出口 ${cur:-未知}"
-
-    if json_is_disabled "$norm"; then
-      log "#$IDX ${short}… ⚠️  防火墙未启用"
-      FAIL=1
+    already_seen=0
+    for sip in $seen_applied_ips; do
+      if [ -n "$cur" ] && same_c24 "$sip" "$cur"; then
+        already_seen=1
+        break
+      fi
+    done
+    if [ "$already_seen" = "1" ]; then
+      any_base_ok=1
       continue
     fi
 
-    n=0
-    hit=0
     entries=$(json_whitelist_entries "$norm")
+    matched=0
+    matched_slot="null"
     OLDIFS=$IFS
     IFS='
 '
@@ -511,98 +628,113 @@ for entry in $NORMALIZED_TOKENS; do
       IFS=$OLDIFS
       ip=${line%% *}
       slotv=${line##* }
-      mark="  "
       if [ -n "$cur" ] && same_c24 "$ip" "$cur"; then
-        mark="->"
-        hit=1
+        matched=1
+        matched_slot="$slotv"
+        break
       fi
-      case "$slotv" in
-        null|"") log "    $mark $ip  (普通，参与 FIFO 淘汰)" ;;
-        *)       log "    $mark $ip  (固定槽位 ${slotv}，不淘汰)" ;;
-      esac
-      n=$((n + 1))
       IFS='
 '
     done
     IFS=$OLDIFS
-    [ "$n" -eq 0 ] && log "    (白名单为空)"
-    log "    共 $n/$limit 个网段占用"
-    if [ "$hit" = "1" ]; then
-      log "#$IDX ${short}… ✅ 当前出口已在白名单"
-    else
-      log "#$IDX ${short}… ⚠️  当前出口不在白名单（status 不会自动加白，需要时请跑 po0fw）"
-      FAIL=1
+
+    need_post=0
+    if [ "$matched" != "1" ]; then
+      need_post=1
+    elif [ -n "$slot" ] && [ "$matched_slot" != "$slot" ]; then
+      need_post=1
     fi
-    continue
-  fi
 
-  url="$API_BASE/$tok/add"
-  [ -n "$slot" ] && url="$url?slot=$slot"
-  http_request "POST" "$url"
-  norm=$(normalize_json "$HTTP_BODY")
-  retry_note=""
-  [ "$HTTP_RETRIES_EXHAUSTED" = "1" ] && retry_note="（已重试 ${HTTP_RETRY} 次）"
+    if [ "$need_post" = "0" ]; then
+      any_base_ok=1
+      [ -n "$cur" ] && seen_applied_ips="${seen_applied_ips:+$seen_applied_ips }$cur"
+      if [ "$matched_slot" != "null" ] && [ -n "$matched_slot" ]; then
+        log "#$IDX ${short}… ✅ 出口 $cur 已在白名单 (槽位 ${matched_slot}，跳过写入)"
+      else
+        log "#$IDX ${short}… ✅ 出口 $cur 已在白名单（跳过写入）"
+      fi
+      continue
+    fi
 
-  if [ -n "$HTTP_ERR" ]; then
-    log "#$IDX ${short}… ❌ 请求失败: $HTTP_ERR"
-    FAIL=1
-    continue
-  fi
-  if [ "$HTTP_CODE" = "403" ]; then
-    log "#$IDX ${short}… ❌ 槽位冲突：本机 IP 已在其它槽位，请先去控制台删除旧槽位"
-    FAIL=1
-    continue
-  fi
-  if [ "$HTTP_CODE" -ge 400 ] 2>/dev/null; then
-    err_msg=$(json_error_message "$norm")
-    detail="${err_msg:-${norm:-无响应体}}"
-    log "#$IDX ${short}… ❌ 请求失败 (HTTP $HTTP_CODE): ${detail}${retry_note}"
-    FAIL=1
-    continue
-  fi
-  if ! printf '%s\n' "$norm" | grep -q '"whitelist"'; then
-    log "#$IDX ${short}… ❌ 请求失败: ${norm:-无响应体}${retry_note}"
-    FAIL=1
-    continue
-  fi
-  if json_is_disabled "$norm"; then
-    log "#$IDX ${short}… ⚠️  防火墙未启用"
-    FAIL=1
-    continue
-  fi
+    url="$base/$tok/add"
+    [ -n "$slot" ] && url="$url?slot=$slot"
+    http_request "POST" "$url"
+    norm=$(normalize_json "$HTTP_BODY")
+    retry_note=""
+    [ "$HTTP_RETRIES_EXHAUSTED" = "1" ] && retry_note="（已重试 ${HTTP_RETRY} 次）"
 
-  cur=$(json_current_ip "$norm")
-  entries=$(json_whitelist_entries "$norm")
-  matched=0
-  matched_slot="null"
-  OLDIFS=$IFS
-  IFS='
-'
-  for line in $entries; do
-    IFS=$OLDIFS
-    ip=${line%% *}
-    slotv=${line##* }
-    if [ -n "$cur" ] && same_c24 "$ip" "$cur"; then
-      matched=1
-      matched_slot="$slotv"
+    if [ -n "$HTTP_ERR" ]; then
+      log "#$IDX ${short}… ❌ 请求失败: $HTTP_ERR"
+      token_failed=1
+      continue
+    fi
+    if [ "$HTTP_CODE" = "403" ]; then
+      log "#$IDX ${short}… ❌ 槽位冲突：本机 IP 已在其它槽位，请先去控制台删除旧槽位"
+      token_failed=1
+      hard_stop=1
+      continue
+    fi
+    if [ "$HTTP_CODE" -ge 400 ] 2>/dev/null; then
+      err_msg=$(json_error_message "$norm")
+      detail="${err_msg:-${norm:-无响应体}}"
+      log "#$IDX ${short}… ❌ 请求失败 (HTTP $HTTP_CODE): ${detail}${retry_note}"
+      token_failed=1
+      if [ "$HTTP_CODE" = "429" ] || [ "$HTTP_CODE" = "400" ]; then
+        break
+      fi
+      continue
+    fi
+    if ! printf '%s\n' "$norm" | grep -q '"whitelist"'; then
+      log "#$IDX ${short}… ❌ 请求失败: ${norm:-无响应体}${retry_note}"
+      token_failed=1
+      continue
+    fi
+    if json_is_disabled "$norm"; then
+      log "#$IDX ${short}… ⚠️  防火墙未启用"
+      token_failed=1
+      hard_stop=1
       break
     fi
+
+    cur=$(json_current_ip "$norm")
+    entries=$(json_whitelist_entries "$norm")
+    matched=0
+    matched_slot="null"
+    OLDIFS=$IFS
     IFS='
 '
-  done
-  IFS=$OLDIFS
+    for line in $entries; do
+      IFS=$OLDIFS
+      ip=${line%% *}
+      slotv=${line##* }
+      if [ -n "$cur" ] && same_c24 "$ip" "$cur"; then
+        matched=1
+        matched_slot="$slotv"
+        break
+      fi
+      IFS='
+'
+    done
+    IFS=$OLDIFS
 
-  if [ "$matched" = "1" ]; then
-    if [ -n "$slot" ] && [ "$matched_slot" != "$slot" ]; then
-      log "#$IDX ${short}… ⚠️  出口 $cur 已在白名单，但固定槽位 @$slot 未生效 (实际=${matched_slot})"
-      FAIL=1
-    elif [ "$matched_slot" != "null" ] && [ -n "$matched_slot" ]; then
-      log "#$IDX ${short}… ✅ 出口 $cur 已在白名单 (槽位 $matched_slot)"
+    if [ "$matched" = "1" ]; then
+      any_base_ok=1
+      [ -n "$cur" ] && seen_applied_ips="${seen_applied_ips:+$seen_applied_ips }$cur"
+      if [ -n "$slot" ] && [ "$matched_slot" != "$slot" ]; then
+        log "#$IDX ${short}… ⚠️  出口 $cur 已在白名单，但固定槽位 @$slot 未生效 (实际=${matched_slot})"
+        token_failed=1
+      elif [ "$matched_slot" != "null" ] && [ -n "$matched_slot" ]; then
+        log "#$IDX ${short}… ✅ 出口 $cur 已在白名单 (槽位 $matched_slot)"
+      else
+        log "#$IDX ${short}… ✅ 出口 $cur 已在白名单"
+      fi
     else
-      log "#$IDX ${short}… ✅ 出口 $cur 已在白名单"
+      log "#$IDX ${short}… ❌ 加白未生效 (currentIp=${cur:-未知}): $norm"
+      token_failed=1
     fi
-  else
-    log "#$IDX ${short}… ❌ 加白未生效 (currentIp=${cur:-未知}): $norm"
+  done
+
+  if [ "$any_base_ok" = "0" ] || [ "$token_failed" = "1" ]; then
     FAIL=1
   fi
 done

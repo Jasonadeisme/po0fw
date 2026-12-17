@@ -3,25 +3,17 @@
  * 兼容：Surge / Stash / Shadowrocket / Loon / Quantumult X
  * （Egern 运行模型不同，用独立的 egern/po0-firewall-whitelist.js）
  *
- * POST /api/firewall/<token>/add  把"当前请求源 IP"加入白名单，并回显
- *   {enabled, whitelist:[{ip,slot}], limit, currentIp}。token 走 URL 路径，无需
- *   Authorization 头。服务端对已在白名单的 IP 做幂等处理（重复请求不
- *   重复占坑、不推进淘汰队列），因此这里每次直接无脑请求。
- * 加白粒度为 C 段（/24）：服务端把 whitelist 条目和 currentIp 都归一化成
- *   x.x.x.0/24 回显；同段内换 IP 不产生新写入。脚本用 sameC24() 做匹配，
- *   兼容精确 IP 与 /24 段混杂的新旧格式。
- * 白名单写满后按写入时间先进先出自动淘汰最旧 IP；API 无删除接口。
- *
- * 策略：
- * - 每次直接 POST 上报当前出口 IP，蜂窝与 WiFi/有线同等处理。
- * - 默认 slotless 写入：按 updated_at 触发 FIFO 淘汰，被挤出的设备靠自己的
- *   cron/事件几分钟内自动补回。
- * - 可选固定槽位：token 后加 @N（如 pgnfw_xxx@0）→ POST .../add?slot=N，
- *   把本机 IP 钉在槽位 N，**永不被淘汰**。槽位写入语义：
- *     · 本机 IP 已在该槽位 → 刷新 updated_at；
- *     · 槽位有旧 IP → 行级顶替，旧 IP 丢弃；
- *     · 本机 IP 已 slotless → 删 slotless 行升级到该槽位；
- *     · 本机 IP 已占用**别的**槽位 → 403 冲突，需先去 UI 删旧槽位（脚本会报 ❌）。
+ * 策略（双官方入口 + 先只读 GET 查状态，未加白再 POST /add）：
+ * - 同时探测两个官方国内入口（124.221.69.228 + 43.142.1.200）：
+ *   · 在校园网/公司多出口策略路由下，两条官方入口可能分别命中不同公网出口，
+ *     普通加白（不带 @slot）会对发现的不同出口 C 段（/24）分别补白；
+ *   · 单出口网络下两个入口看到同一 /24，第二个入口自动跳过，零冗余写入；
+ *   · 固定槽位（token@N）只允许钉 1 个 C 段，因此优先用主入口（124.221.69.228），
+ *     主入口不可达时自动故障转移到备用入口（43.142.1.200）。
+ * - 先发只读 GET /api/firewall/<token> 检查当前出口是否已在白名单（及槽位是否匹配），
+ *   仅当不在白名单或槽位不匹配时才发 POST /api/firewall/<token>/add[?slot=N]，
+ *   避免多端 10 分钟定时轮询触发服务端 HTTP 429 写入限流。
+ * - 加白粒度为 C 段（/24），脚本用 sameC24() 兼容精确 IP 与 /24 段混杂格式。
  * - 蜂窝（主接口 pdp_ip*）写入的 IP 仅做 📶 标记，便于面板识别。
  *
  * token 来源（优先级从高到低）：
@@ -33,7 +25,10 @@
 
 var INLINE_TOKENS = "";
 
-var API_BASE = "https://43.142.1.200/api/firewall/"; // + <token> + "/add"
+var API_BASES = [
+  "https://124.221.69.228/api/firewall/",
+  "https://43.142.1.200/api/firewall/",
+];
 var STORE_PREFIX = "po0_fw_";
 var TOKENS_KEY = "po0fw_tokens";
 var HIST_WINDOW_MS = 24 * 3600 * 1000; // 📶 标记的记账窗口
@@ -301,65 +296,103 @@ function readHistory(key) {
   }
 }
 
-function apiCall(token, slot) {
-  // token 走 URL 路径，命中 /add 即把当前出口 IP 加白；带 slot 则钉固定槽位
-  var url = API_BASE + encodeURIComponent(token) + "/add";
-  if (slot !== null && slot !== undefined && slot !== "") {
-    url += "?slot=" + encodeURIComponent(slot);
+function parseApiResponse(r, expectedSlot) {
+  if (r.error) return { error: r.error };
+  var data = null;
+  try {
+    data = JSON.parse(r.body);
+  } catch (e) {}
+  // 带槽位写入且本机 IP 已占用别的槽位 → 服务端 403 冲突，需去 UI 删旧槽位
+  if (r.status === 403) {
+    return {
+      error: "槽位冲突：本机 IP 已在其它槽位，请先去 UI 删除",
+      conflict: true,
+      currentIp: data && data.currentIp,
+    };
+  }
+  var errStatus = r.status && (r.status < 200 || r.status >= 300) ? r.status : 0;
+  if (!errStatus && data && typeof data.code === "number" && data.code >= 400) {
+    errStatus = data.code;
+  }
+  if (errStatus) {
+    var msg =
+      (data && (data.message || data.error)) ||
+      String(r.body || "").replace(/^\s+|\s+$/g, "").slice(0, 80) ||
+      "请求被拒绝";
+    var retrySuffix = r.retried ? "（已重试 " + r.retried + " 次）" : "";
+    return { error: "HTTP " + errStatus + ": " + msg + retrySuffix, status: errStatus };
+  }
+  if (!data || typeof data !== "object") {
+    return { error: "响应异常: " + String(r.body).slice(0, 80) };
+  }
+  // whitelist 元素为 {ip, slot} 对象（旧版曾是纯 IP 字符串）：记下 ip→slot 再摊平成 IP 数组
+  var raw = Array.isArray(data.whitelist) ? data.whitelist : [];
+  data.slotOf = {};
+  raw.forEach(function (e) {
+    if (e && typeof e === "object" && e.slot !== null && e.slot !== undefined) {
+      data.slotOf[e.ip] = e.slot;
+    }
+  });
+  data.whitelist = raw.map(function (e) {
+    return e && typeof e === "object" ? e.ip : e;
+  });
+  var matchedIp = null;
+  for (var i = 0; i < data.whitelist.length; i++) {
+    if (sameC24(data.whitelist[i], data.currentIp)) {
+      matchedIp = data.whitelist[i];
+      break;
+    }
+  }
+  var hasSlotReq = expectedSlot !== null && expectedSlot !== undefined && expectedSlot !== "";
+  var slotMatched =
+    !hasSlotReq ||
+    (matchedIp !== null &&
+      data.slotOf[matchedIp] !== undefined &&
+      String(data.slotOf[matchedIp]) === String(expectedSlot));
+  data.inList = matchedIp !== null;
+  data.applied = data.enabled === true && matchedIp !== null && slotMatched;
+  return data;
+}
+
+function apiFetch(base, method, token, slot) {
+  var url = base + encodeURIComponent(token);
+  if (method === "POST") {
+    url += "/add";
+    if (slot !== null && slot !== undefined && slot !== "") {
+      url += "?slot=" + encodeURIComponent(slot);
+    }
   }
   var opts = {
     url: url,
     headers: { "Content-Type": "application/json" },
-    body: "",
   };
+  if (method === "POST") opts.body = "";
   if (REQUEST_TIMEOUT !== null) opts.timeout = REQUEST_TIMEOUT;
 
-  return httpRequest("POST", opts).then(function (r) {
-    if (r.error) return { error: r.error };
-    var data = null;
-    try {
-      data = JSON.parse(r.body);
-    } catch (e) {}
-    // 带槽位写入且本机 IP 已占用别的槽位 → 服务端 403 冲突，需去 UI 删旧槽位
-    if (r.status === 403) {
-      return {
-        error: "槽位冲突：本机 IP 已在其它槽位，请先去 UI 删除",
-        conflict: true,
-        currentIp: data && data.currentIp,
-      };
+  return httpRequest(method, opts).then(function (r) {
+    return parseApiResponse(r, slot);
+  });
+}
+
+function ipAlreadySeen(seenIps, ip) {
+  for (var i = 0; i < seenIps.length; i++) {
+    if (sameC24(seenIps[i], ip)) return true;
+  }
+  return false;
+}
+
+// 单个入口：先只读 GET 查状态，已在白名单（且槽位匹配）则零写入直接返回，否则 POST /add
+function ensureOnBase(base, token, slot, seenAppliedIps) {
+  return apiFetch(base, "GET", token, slot).then(function (st) {
+    if (st.error) return st;
+    if (st.enabled === false) return st;
+    if (st.currentIp && ipAlreadySeen(seenAppliedIps, st.currentIp)) {
+      st.applied = true;
+      st.skippedDup = true;
+      return st;
     }
-    var errStatus = r.status && (r.status < 200 || r.status >= 300) ? r.status : 0;
-    if (!errStatus && data && typeof data.code === "number" && data.code >= 400) {
-      errStatus = data.code;
-    }
-    if (errStatus) {
-      var msg =
-        (data && (data.message || data.error)) ||
-        String(r.body || "").replace(/^\s+|\s+$/g, "").slice(0, 80) ||
-        "请求被拒绝";
-      var retrySuffix = r.retried ? "（已重试 " + r.retried + " 次）" : "";
-      return { error: "HTTP " + errStatus + ": " + msg + retrySuffix };
-    }
-    if (!data || (typeof data !== "object")) {
-      return { error: "响应异常: " + String(r.body).slice(0, 80) };
-    }
-    // whitelist 元素为 {ip, slot} 对象（旧版曾是纯 IP 字符串）：记下 ip→slot 再摊平成 IP 数组
-    var raw = Array.isArray(data.whitelist) ? data.whitelist : [];
-    data.slotOf = {};
-    raw.forEach(function (e) {
-      if (e && typeof e === "object" && e.slot !== null && e.slot !== undefined) {
-        data.slotOf[e.ip] = e.slot;
-      }
-    });
-    data.whitelist = raw.map(function (e) {
-      return e && typeof e === "object" ? e.ip : e;
-    });
-    data.applied =
-      data.enabled === true &&
-      data.whitelist.some(function (ip) {
-        return sameC24(ip, data.currentIp);
-      });
-    return data;
+    if (st.applied) return st;
+    return apiFetch(base, "POST", token, slot);
   });
 }
 
@@ -374,15 +407,88 @@ function ensureWhitelisted(item, index) {
     return Promise.resolve(ctx);
   }
 
-  // 服务端对重复 IP 幂等，直接请求 /add 即可，无需先查
-  return apiCall(item.token, item.slot).then(function (st) {
+  var hasSlot = item.slot !== null && item.slot !== undefined && item.slot !== "";
+  var seenAppliedIps = [];
+  var currentIps = [];
+  var lastGood = null;
+  var errors = [];
+  var allApplied = true;
+  var disabledResp = null;
+
+  var chain = Promise.resolve();
+  var abortAll = false;
+  API_BASES.forEach(function (base) {
+    chain = chain.then(function () {
+      if (abortAll) return;
+      // 固定槽位（@N）只能钉 1 个 C 段：主入口一旦成功或确定性失败（403/disabled）即停止，
+      // 仅在主入口网络/瞬时异常时才故障转移到备用入口
+      if (hasSlot && (lastGood || disabledResp)) return;
+      if (hasSlot && errors.length && errors[errors.length - 1].conflict) return;
+
+      return ensureOnBase(base, item.token, item.slot, seenAppliedIps).then(function (st) {
+        if (st.error) {
+          errors.push(st);
+          // token 无效(400) 或 共享后端限流(429) 时无需再打第二个入口
+          if (st.status === 400 || st.status === 429) abortAll = true;
+          return;
+        }
+        if (st.enabled === false) {
+          disabledResp = st;
+          return;
+        }
+        lastGood = st;
+        if (st.currentIp && !ipAlreadySeen(currentIps, st.currentIp)) {
+          currentIps.push(st.currentIp);
+        }
+        if (st.applied) {
+          if (st.currentIp && !ipAlreadySeen(seenAppliedIps, st.currentIp)) {
+            seenAppliedIps.push(st.currentIp);
+          }
+        } else {
+          allApplied = false;
+        }
+      });
+    });
+  });
+
+  return chain.then(function () {
+    if (disabledResp) {
+      ctx.st = disabledResp;
+      return ctx;
+    }
+    if (!lastGood) {
+      ctx.st = errors[0] || { error: "所有入口均请求失败" };
+      return ctx;
+    }
+    // 任一入口出现确定性错误（如 429/403）且并非全部出口都已成功时，暴露错误；
+    // 单入口偶发网络波动但另一入口已拿到有效状态时，保留成功态
+    var st = lastGood;
+    st.currentIps = currentIps.length ? currentIps : st.currentIp ? [st.currentIp] : [];
+    st.currentIp = st.currentIps.join(" + ");
+    st.applied = allApplied && st.currentIps.length > 0;
+    if (errors.length && !hasSlot) {
+      // 若第二入口因 429/网络失败未完成补白，提示部分失败以便感知
+      var hasRateOrHardErr = errors.some(function (e) {
+        return e.status === 429 || e.conflict;
+      });
+      if (hasRateOrHardErr) {
+        st.partialError = errors[0].error;
+        st.applied = false;
+      }
+    }
+
     if (st.applied) {
       var hist = readHistory(kvHist);
-      var last = hist.length ? hist[hist.length - 1] : null;
-      if (!last || last.ip !== st.currentIp) {
-        hist.push({ ip: st.currentIp, src: cellular ? "cell" : "fixed", ts: Date.now() });
-        storeWrite(JSON.stringify(hist.slice(-10)), kvHist);
+      var changedHist = false;
+      for (var i = 0; i < st.currentIps.length; i++) {
+        var ip = st.currentIps[i];
+        var last = hist.length ? hist[hist.length - 1] : null;
+        if (!last || !sameC24(last.ip, ip)) {
+          hist.push({ ip: ip, src: cellular ? "cell" : "fixed", ts: Date.now() });
+          changedHist = true;
+        }
       }
+      if (changedHist) storeWrite(JSON.stringify(hist.slice(-10)), kvHist);
     }
     ctx.st = st;
     return ctx;
@@ -396,7 +502,7 @@ function isCellIpInHistory(hist, ip) {
   return false;
 }
 
-// 每 token 一行：不含 token，只含白名单/坑位信息；蜂窝加的 IP 标 📶
+// 每 token 一行：不含 token，只含白名单/坑位信息；蜂窝加的 IP 标 📶，当前出口（含双出口）标 ←
 function describe(index, ctx) {
   var st = ctx.st;
   var pin = ctx.slot !== null && ctx.slot !== undefined && ctx.slot !== "" ? " 📌" + ctx.slot : "";
@@ -405,15 +511,20 @@ function describe(index, ctx) {
   if (st.enabled === false) return head + "⚠️ 防火墙未启用";
   var limit = st.limit || 5;
   var list = Array.isArray(st.whitelist) ? st.whitelist : [];
+  if (st.partialError) return head + "⚠️ 部分入口失败：" + st.partialError;
   if (!st.applied) return head + "❌ 加白未生效 " + list.length + "/" + limit;
 
   var hist = readHistory(ctx.kvHist);
   var slotOf = st.slotOf || {};
+  var curIps = Array.isArray(st.currentIps) && st.currentIps.length ? st.currentIps : [st.currentIp];
   var ips = list
     .map(function (ip) {
       var slotTag = slotOf[ip] !== undefined ? " 📌" + slotOf[ip] : "";
       var cellTag = isCellIpInHistory(hist, ip) ? " 📶" : "";
-      return ip + slotTag + cellTag + (sameC24(ip, st.currentIp) ? " ←" : "");
+      var isCur = curIps.some(function (c) {
+        return sameC24(ip, c);
+      });
+      return ip + slotTag + cellTag + (isCur ? " ←" : "");
     })
     .join("\n    ");
   return head + "✅ " + list.length + "/" + limit + "\n    " + ips;

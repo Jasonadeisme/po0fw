@@ -50,6 +50,28 @@ body='{"enabled":true,"currentIp":"203.0.113.0\/24","limit":5,"whitelist":[{"ip"
 case "$mode" in
   normal)
     ;;
+  not_in_list)
+    if [ "$method" = "GET" ]; then
+      body='{"enabled":true,"currentIp":"203.0.113.0\/24","limit":5,"whitelist":[]}'
+    fi
+    ;;
+  dual_egress)
+    case "$url" in
+      https://124.221.69.228/*)
+        body='{"enabled":true,"currentIp":"113.57.237.0\/24","limit":6,"whitelist":[{"ip":"113.57.237.0\/24","slot":null}]}'
+        ;;
+      https://43.142.1.200/*/add*)
+        body='{"enabled":true,"currentIp":"218.197.141.0\/24","limit":6,"whitelist":[{"ip":"113.57.237.0\/24","slot":null},{"ip":"218.197.141.0\/24","slot":null}]}'
+        ;;
+      https://43.142.1.200/*)
+        body='{"enabled":true,"currentIp":"218.197.141.0\/24","limit":6,"whitelist":[{"ip":"113.57.237.0\/24","slot":null}]}'
+        ;;
+    esac
+    ;;
+  rate_limit_429)
+    code="429"
+    body='{"code":429,"message":"Too many firewall update attempts. Please try again later."}'
+    ;;
   reversed_unescaped)
     # 字段逆序 + 含换行转义额外字段 + 未转义 / + 精确 currentIp 匹配 /24
     body='{"enabled":true,"note":"line1\nline2","currentIp":"203.0.113.42","limit":5,"whitelist":[{"slot":2,"extra":"ok","ip":"203.0.113.0/24"},{"slot":null,"ip":"198.51.100.0/24"}]}'
@@ -61,8 +83,12 @@ case "$mode" in
     fi
     ;;
   conflict_403)
-    code="403"
-    body='{"code":403,"message":"slot conflict","currentIp":"203.0.113.0/24"}'
+    if [ "$method" = "GET" ]; then
+      body='{"enabled":true,"currentIp":"203.0.113.0\/24","limit":5,"whitelist":[{"ip":"203.0.113.0\/24","slot":0}]}'
+    else
+      code="403"
+      body='{"code":403,"message":"slot conflict","currentIp":"203.0.113.0/24"}'
+    fi
     ;;
   json_400)
     code="400"
@@ -100,18 +126,40 @@ run_po0fw() {
     /bin/sh "$ROOT/po0fw.sh" "$@"
 }
 
-# 1. 标准 add 与只读 status 测试
+# 1. 标准先 GET 后 POST、已在白名单跳过写入、双出口补白与只读 status 测试
 reset_state
-add_output=$(run_po0fw 'pgnfw_ci_dummy@0')
+skip_output=$(run_po0fw 'pgnfw_ci_dummy@0')
+printf '%s\n' "$skip_output" | grep -F '✅ 出口 203.0.113.0/24 已在白名单 (槽位 0，跳过写入)' >/dev/null
+grep -F 'GET https://124.221.69.228/api/firewall/pgnfw_ci_dummy' "$TEST_TMP/state/requests.log" >/dev/null
+if grep -F 'POST ' "$TEST_TMP/state/requests.log" >/dev/null 2>&1; then
+  echo "FAIL: already-whitelisted IP must not trigger POST /add" >&2
+  exit 1
+fi
+
+reset_state
+add_output=$(PO0FW_TEST_SCENARIO=not_in_list run_po0fw 'pgnfw_ci_dummy@0')
 printf '%s\n' "$add_output" | grep -F '✅ 出口 203.0.113.0/24 已在白名单 (槽位 0)' >/dev/null
-grep -F 'POST https://43.142.1.200/api/firewall/pgnfw_ci_dummy/add?slot=0' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'GET https://124.221.69.228/api/firewall/pgnfw_ci_dummy' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'POST https://124.221.69.228/api/firewall/pgnfw_ci_dummy/add?slot=0' "$TEST_TMP/state/requests.log" >/dev/null
+
+reset_state
+dual_output=$(PO0FW_TEST_SCENARIO=dual_egress run_po0fw 'pgnfw_dual')
+printf '%s\n' "$dual_output" | grep -F '✅ 出口 113.57.237.0/24 已在白名单（跳过写入）' >/dev/null
+printf '%s\n' "$dual_output" | grep -F '✅ 出口 218.197.141.0/24 已在白名单' >/dev/null
+grep -F 'GET https://124.221.69.228/api/firewall/pgnfw_dual' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'GET https://43.142.1.200/api/firewall/pgnfw_dual' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'POST https://43.142.1.200/api/firewall/pgnfw_dual/add' "$TEST_TMP/state/requests.log" >/dev/null
+if grep -F 'POST https://124.221.69.228/' "$TEST_TMP/state/requests.log" >/dev/null 2>&1; then
+  echo "FAIL: already-whitelisted primary egress must not POST" >&2
+  exit 1
+fi
 
 reset_state
 status_output=$(run_po0fw status 'pgnfw_ci_dummy@0')
 printf '%s\n' "$status_output" | grep -F '当前出口 203.0.113.0/24' >/dev/null
 printf '%s\n' "$status_output" | grep -F '固定槽位 0，不淘汰' >/dev/null
 printf '%s\n' "$status_output" | grep -F '✅ 当前出口已在白名单' >/dev/null
-grep -F 'GET https://43.142.1.200/api/firewall/pgnfw_ci_dummy' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'GET https://124.221.69.228/api/firewall/pgnfw_ci_dummy' "$TEST_TMP/state/requests.log" >/dev/null
 if grep -F '/add' "$TEST_TMP/state/requests.log" >/dev/null 2>&1; then
   echo "FAIL: status mode must never call /add" >&2
   exit 1
@@ -120,25 +168,25 @@ fi
 # 2. JSON 字段逆序、未转义斜杠、\n 转义串与精确 IP 匹配 /24
 reset_state
 rev_output=$(PO0FW_TEST_SCENARIO=reversed_unescaped run_po0fw 'pgnfw_rev@2')
-printf '%s\n' "$rev_output" | grep -F '✅ 出口 203.0.113.42 已在白名单 (槽位 2)' >/dev/null
+printf '%s\n' "$rev_output" | grep -F '✅ 出口 203.0.113.42 已在白名单 (槽位 2，跳过写入)' >/dev/null
 rev_status=$(PO0FW_TEST_SCENARIO=reversed_unescaped run_po0fw status 'pgnfw_rev')
 printf '%s\n' "$rev_status" | grep -F -- '-> 203.0.113.0/24  (固定槽位 2，不淘汰)' >/dev/null
 printf '%s\n' "$rev_status" | grep -F '198.51.100.0/24  (普通，参与 FIFO 淘汰)' >/dev/null
 
-# 3. 瞬时裸 400 "Error" 自动重试自愈
+# 3. 瞬时裸 400 "Error" 自动重试自愈（固定槽位只测主入口，验证 1 次失败 + 1 次重试成功 = 2 次）
 reset_state
-retry_output=$(PO0FW_TEST_SCENARIO=transient_400_then_ok run_po0fw 'pgnfw_retry')
+retry_output=$(PO0FW_TEST_SCENARIO=transient_400_then_ok run_po0fw 'pgnfw_retry@0')
 printf '%s\n' "$retry_output" | grep -F '✅ 出口 203.0.113.0/24 已在白名单' >/dev/null
 [ "$(cat "$TEST_TMP/state/count")" = "2" ]
 
-# 4. 403 槽位冲突与规范 400 JSON 确定性错误不重试
+# 4. 403 槽位冲突、规范 400 JSON、429 限流均不重试
 reset_state
 if conflict_out=$(PO0FW_TEST_SCENARIO=conflict_403 run_po0fw 'pgnfw_conflict@1' 2>&1); then
   echo "FAIL: 403 conflict must exit non-zero" >&2
   exit 1
 fi
 printf '%s\n' "$conflict_out" | grep -F '槽位冲突' >/dev/null
-[ "$(cat "$TEST_TMP/state/count")" = "1" ]
+[ "$(cat "$TEST_TMP/state/count")" = "2" ]
 
 reset_state
 if err400_out=$(PO0FW_TEST_SCENARIO=json_400 run_po0fw 'pgnfw_bad' 2>&1); then
@@ -147,6 +195,14 @@ if err400_out=$(PO0FW_TEST_SCENARIO=json_400 run_po0fw 'pgnfw_bad' 2>&1); then
 fi
 printf '%s\n' "$err400_out" | grep -F 'HTTP 400' >/dev/null
 printf '%s\n' "$err400_out" | grep -F 'serviceId is required' >/dev/null
+[ "$(cat "$TEST_TMP/state/count")" = "1" ]
+
+reset_state
+if err429_out=$(PO0FW_TEST_SCENARIO=rate_limit_429 run_po0fw 'pgnfw_rl' 2>&1); then
+  echo "FAIL: 429 rate limit must exit non-zero" >&2
+  exit 1
+fi
+printf '%s\n' "$err429_out" | grep -F 'HTTP 429' >/dev/null
 [ "$(cat "$TEST_TMP/state/count")" = "1" ]
 
 # 5. 防火墙未启用 (enabled: false) 必须告警且非 0 退出
@@ -216,6 +272,7 @@ HOME="$FAKE_HOME" \
   TMPDIR="$TEST_TMP" \
   PATH="$TEST_TMP/nonroot-bin:$PATH" \
   PO0FW_TEST_STATE="$TEST_TMP/state" \
+  PO0FW_TEST_SCENARIO="not_in_list" \
   PO0FW_TOKENS="pgnfw_macos_user@00" \
   /bin/sh "$ROOT/install-linux.sh" >/dev/null
 
@@ -224,7 +281,7 @@ HOME="$FAKE_HOME" \
 grep -F 'PO0FW_TOKENS="pgnfw_macos_user@00"' "$FAKE_HOME/.config/po0fw/po0fw.conf" >/dev/null
 grep -F "$FAKE_HOME/.local/bin/po0fw" "$TEST_TMP/crontab.txt" >/dev/null
 # 验证 @00 前导零已规范化为 ?slot=0
-grep -F 'POST https://43.142.1.200/api/firewall/pgnfw_macos_user/add?slot=0' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'POST https://124.221.69.228/api/firewall/pgnfw_macos_user/add?slot=0' "$TEST_TMP/state/requests.log" >/dev/null
 
 # 验证 po0fw uninstall 能干净移除配置、crontab 条目与已安装副本，同时保留源码仓库内的 po0fw.sh
 HOME="$FAKE_HOME" \
