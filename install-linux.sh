@@ -56,7 +56,7 @@ for item in $NORM_TOKENS; do
 done
 IFS=$OLDIFS
 
-RAW_BASE="${PO0FW_RAW:-https://raw.githubusercontent.com/w0ven/po0fw/main}"
+RAW_BASE="${PO0FW_RAW:-https://raw.githubusercontent.com/Jasonadeisme/po0fw/main}"
 IS_ROOT=0
 [ "$(id -u 2>/dev/null || printf 1)" = "0" ] && IS_ROOT=1
 

@@ -15,8 +15,8 @@
     <a href="#常见问题">FAQ</a>
   </p>
   <p>
-    <a href="https://github.com/w0ven/po0fw/actions/workflows/shell.yml"><img src="https://github.com/w0ven/po0fw/actions/workflows/shell.yml/badge.svg" alt="Shell & JS CI" /></a>
-    <a href="https://github.com/w0ven/po0fw/actions/workflows/windows-powershell.yml"><img src="https://github.com/w0ven/po0fw/actions/workflows/windows-powershell.yml/badge.svg" alt="Windows PowerShell CI" /></a>
+    <a href="https://github.com/Jasonadeisme/po0fw/actions/workflows/shell.yml"><img src="https://github.com/Jasonadeisme/po0fw/actions/workflows/shell.yml/badge.svg" alt="Shell & JS CI" /></a>
+    <a href="https://github.com/Jasonadeisme/po0fw/actions/workflows/windows-powershell.yml"><img src="https://github.com/Jasonadeisme/po0fw/actions/workflows/windows-powershell.yml/badge.svg" alt="Windows PowerShell CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-059669.svg" alt="MIT License" /></a>
   </p>
 </div>
@@ -58,7 +58,7 @@ po0「鸡险」机器防火墙仅放行白名单内的最近来源 IP 网段。`
 ### 1. OpenWrt / Kwrt 软路由（推荐）
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/w0ven/po0fw/main/openwrt/install-openwrt.sh -o /tmp/i.sh
+curl -fsSL https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/openwrt/install-openwrt.sh -o /tmp/i.sh
 PO0FW_TOKENS="pgnfw_你的token@0" sh /tmp/i.sh
 ```
 
@@ -68,7 +68,7 @@ PO0FW_TOKENS="pgnfw_你的token@0" sh /tmp/i.sh
 ### 2. Linux / macOS / Android Termux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/w0ven/po0fw/main/install-linux.sh | PO0FW_TOKENS="pgnfw_你的token" sh
+curl -fsSL https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/install-linux.sh | PO0FW_TOKENS="pgnfw_你的token" sh
 ```
 
 - **Linux (root + systemd)**：安装至 `/usr/local/bin/po0fw` 并启用 `po0fw.timer`；
@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/w0ven/po0fw/main/install-linux.sh |
 以**管理员身份**打开 PowerShell 执行：
 
 ```powershell
-irm https://raw.githubusercontent.com/w0ven/po0fw/main/windows/install-windows.ps1 -OutFile i.ps1
+irm https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/windows/install-windows.ps1 -OutFile i.ps1
 powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "pgnfw_你的token"
 ```
 
@@ -125,7 +125,7 @@ po0fw --help                   # 查看命令行帮助
 powershell -ExecutionPolicy Bypass -File "$env:ProgramData\po0fw\po0fw.ps1" -Status
 
 # 一键卸载计划任务与本地文件（管理员 PowerShell）
-irm https://raw.githubusercontent.com/w0ven/po0fw/main/windows/install-windows.ps1 -OutFile u.ps1
+irm https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/windows/install-windows.ps1 -OutFile u.ps1
 powershell -ExecutionPolicy Bypass -File u.ps1 -Uninstall
 ```
 

@@ -133,7 +133,7 @@ function Invoke-Po0fwApi {
 }
 
 if (-not $ApiBase) {
-    $ApiBase = "https://124.221.69.228/api/firewall"
+    $ApiBase = "https://43.142.1.200/api/firewall"
 }
 $ApiBase = $ApiBase.TrimEnd('/')
 

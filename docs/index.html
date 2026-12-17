@@ -589,7 +589,7 @@ footer a{color:var(--ink-2);font-weight:500}
     </nav>
     <div class="nav-actions">
       <a class="btn-ghost" href="https://wiki.uuuz.de/guide/tutorials/po0fw-whitelist" target="_blank" rel="noopener">图文教程 <svg class="ico" style="width:13px;height:13px"><use href="#i-ext"/></svg></a>
-      <a class="btn-ghost" href="https://github.com/w0ven/po0fw" target="_blank" rel="noopener"><svg class="ico"><use href="#i-github"/></svg> GitHub</a>
+      <a class="btn-ghost" href="https://github.com/Jasonadeisme/po0fw" target="_blank" rel="noopener"><svg class="ico"><use href="#i-github"/></svg> GitHub</a>
     </div>
   </div>
 </header>
@@ -747,7 +747,7 @@ footer a{color:var(--ink-2);font-weight:500}
                     <span class="codelang">OpenWrt / Kwrt · SSH</span>
                     <button type="button" class="cp-btn"><svg class="ico"><use href="#i-copy"/></svg><span>复制命令</span></button>
                   </div>
-                  <pre>curl -fsSL https://raw.githubusercontent.com/w0ven/po0fw/main/openwrt/install-openwrt.sh -o /tmp/i.sh
+                  <pre>curl -fsSL https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/openwrt/install-openwrt.sh -o /tmp/i.sh
 PO0FW_TOKENS="<span class="tk" data-t>pgnfw_你的token</span>" sh /tmp/i.sh</pre>
                 </div>
               </div>
@@ -779,7 +779,7 @@ PO0FW_TOKENS="<span class="tk" data-t>pgnfw_你的token</span>" sh /tmp/i.sh</pr
                     <span class="codelang">Linux / macOS · POSIX Shell</span>
                     <button type="button" class="cp-btn"><svg class="ico"><use href="#i-copy"/></svg><span>复制命令</span></button>
                   </div>
-                  <pre>curl -fsSL https://raw.githubusercontent.com/w0ven/po0fw/main/install-linux.sh | PO0FW_TOKENS="<span class="tk" data-t>pgnfw_你的token</span>" sh</pre>
+                  <pre>curl -fsSL https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/install-linux.sh | PO0FW_TOKENS="<span class="tk" data-t>pgnfw_你的token</span>" sh</pre>
                 </div>
               </div>
             </div>
@@ -793,7 +793,7 @@ PO0FW_TOKENS="<span class="tk" data-t>pgnfw_你的token</span>" sh /tmp/i.sh</pr
                     <span class="codelang">Windows · PowerShell (Administrator)</span>
                     <button type="button" class="cp-btn"><svg class="ico"><use href="#i-copy"/></svg><span>复制命令</span></button>
                   </div>
-                  <pre>irm https://raw.githubusercontent.com/w0ven/po0fw/main/windows/install-windows.ps1 -OutFile i.ps1
+                  <pre>irm https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/windows/install-windows.ps1 -OutFile i.ps1
 powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>pgnfw_你的token</span>"</pre>
                 </div>
               </div>
@@ -996,7 +996,7 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
         <summary><span>如何干净地卸载？</span><svg class="ico faq-chevron"><use href="#i-chevron"/></svg></summary>
         <div class="faq-ans">
           • <b>OpenWrt / Linux / macOS / Termux</b>：直接执行 <code>po0fw uninstall</code>（非 root 且未加入 PATH 时执行 <code>~/.local/bin/po0fw uninstall</code>），脚本会自动停用并移除 systemd timer / crontab / hotplug 触发器、配置文件与程序本身。<br>
-          • <b>Windows</b>：在管理员 PowerShell 执行 <code>irm https://raw.githubusercontent.com/w0ven/po0fw/main/windows/install-windows.ps1 -OutFile u.ps1; powershell -ExecutionPolicy Bypass -File u.ps1 -Uninstall</code> 即可一键清理计划任务与目录。<br>
+          • <b>Windows</b>：在管理员 PowerShell 执行 <code>irm https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/windows/install-windows.ps1 -OutFile u.ps1; powershell -ExecutionPolicy Bypass -File u.ps1 -Uninstall</code> 即可一键清理计划任务与目录。<br>
           • <b>iOS / Android</b>：在对应代理客户端中删除模块，或在 MacroDroid / 快捷指令中删除对应自动化规则即可。
         </div>
       </details>
@@ -1006,7 +1006,7 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
 
 <footer>
   <div class="wrap foot-inner">
-    <div>MIT License · <a href="https://github.com/w0ven/po0fw">w0ven/po0fw</a></div>
+    <div>MIT License · <a href="https://github.com/Jasonadeisme/po0fw">Jasonadeisme/po0fw</a></div>
     <div class="foot-links">
       <a href="https://wiki.uuuz.de/guide/tutorials/po0fw-whitelist" target="_blank" rel="noopener">Wiki 图文教程</a>
       <a href="https://github.com/yuuuki-creation/po0-clash" target="_blank" rel="noopener">po0-clash</a>
@@ -1017,7 +1017,7 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
 
 <script>
 (function(){
-  var RAW="https://raw.githubusercontent.com/w0ven/po0fw/main/";
+  var RAW="https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/";
   var API="https://"+[124,221,69,228].join(".")+"/api/firewall/";
   var API_PH="https://<官方IP>/api/firewall/";
   var DEMO="pgnfw_homeRouter@0,pgnfw_mobileNode";

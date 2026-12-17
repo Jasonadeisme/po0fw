@@ -7,14 +7,14 @@ category: po0
 icon: https://po0fw.uuuz.de/icons/po0fw.png
 
 rules:
-  - IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
+  - IP-CIDR,43.142.1.200/32,DIRECT,no-resolve
 
 http:
   mitm: []
 
 script-providers:
   po0-fw:
-    url: https://raw.githubusercontent.com/w0ven/po0fw/main/scripts/po0-firewall-whitelist.js
+    url: https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/scripts/po0-firewall-whitelist.js
     interval: 86400
 
 cron:

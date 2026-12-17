@@ -65,7 +65,7 @@ if ! command -v curl >/dev/null 2>&1; then
   fi
 fi
 
-RAW_BASE="${PO0FW_RAW:-https://raw.githubusercontent.com/w0ven/po0fw/main}"
+RAW_BASE="${PO0FW_RAW:-https://raw.githubusercontent.com/Jasonadeisme/po0fw/main}"
 BIN="/usr/bin/po0fw"
 TMP_BIN="/tmp/po0fw.bin.$$"
 trap 'rm -f "$TMP_BIN"' EXIT HUP INT TERM

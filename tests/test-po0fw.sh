@@ -104,14 +104,14 @@ run_po0fw() {
 reset_state
 add_output=$(run_po0fw 'pgnfw_ci_dummy@0')
 printf '%s\n' "$add_output" | grep -F '✅ 出口 203.0.113.0/24 已在白名单 (槽位 0)' >/dev/null
-grep -F 'POST https://124.221.69.228/api/firewall/pgnfw_ci_dummy/add?slot=0' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'POST https://43.142.1.200/api/firewall/pgnfw_ci_dummy/add?slot=0' "$TEST_TMP/state/requests.log" >/dev/null
 
 reset_state
 status_output=$(run_po0fw status 'pgnfw_ci_dummy@0')
 printf '%s\n' "$status_output" | grep -F '当前出口 203.0.113.0/24' >/dev/null
 printf '%s\n' "$status_output" | grep -F '固定槽位 0，不淘汰' >/dev/null
 printf '%s\n' "$status_output" | grep -F '✅ 当前出口已在白名单' >/dev/null
-grep -F 'GET https://124.221.69.228/api/firewall/pgnfw_ci_dummy' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'GET https://43.142.1.200/api/firewall/pgnfw_ci_dummy' "$TEST_TMP/state/requests.log" >/dev/null
 if grep -F '/add' "$TEST_TMP/state/requests.log" >/dev/null 2>&1; then
   echo "FAIL: status mode must never call /add" >&2
   exit 1
@@ -224,7 +224,7 @@ HOME="$FAKE_HOME" \
 grep -F 'PO0FW_TOKENS="pgnfw_macos_user@00"' "$FAKE_HOME/.config/po0fw/po0fw.conf" >/dev/null
 grep -F "$FAKE_HOME/.local/bin/po0fw" "$TEST_TMP/crontab.txt" >/dev/null
 # 验证 @00 前导零已规范化为 ?slot=0
-grep -F 'POST https://124.221.69.228/api/firewall/pgnfw_macos_user/add?slot=0' "$TEST_TMP/state/requests.log" >/dev/null
+grep -F 'POST https://43.142.1.200/api/firewall/pgnfw_macos_user/add?slot=0' "$TEST_TMP/state/requests.log" >/dev/null
 
 # 验证 po0fw uninstall 能干净移除配置、crontab 条目与已安装副本，同时保留源码仓库内的 po0fw.sh
 HOME="$FAKE_HOME" \

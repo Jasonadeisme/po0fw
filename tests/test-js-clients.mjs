@@ -427,7 +427,7 @@ function runSharedClient({
   assert.equal(cmdSpans[0].textContent, "pgnfw_homeA@0,pgnfw_officeB");
   assert.equal(
     els["android-urls"].textContent,
-    "https://124.221.69.228/api/firewall/pgnfw_homeA/add?slot=0\nhttps://124.221.69.228/api/firewall/pgnfw_officeB/add"
+    "https://43.142.1.200/api/firewall/pgnfw_homeA/add?slot=0\nhttps://43.142.1.200/api/firewall/pgnfw_officeB/add"
   );
   assert.equal(els["android-multi-hint"].style.display, "block");
   assert.ok(els.tokState.classList.set.has("ok"));

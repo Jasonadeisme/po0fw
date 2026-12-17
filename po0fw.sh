@@ -1,6 +1,6 @@
 #!/bin/sh
 # po0fw - po0 防火墙自动加白（PC / 软路由 / Termux 通用版）
-# https://github.com/w0ven/po0fw
+# https://github.com/Jasonadeisme/po0fw
 #
 # 用法:
 #   PO0FW_TOKENS="pgnfw_xxx" ./po0fw.sh          # 环境变量方式
@@ -14,7 +14,7 @@
 #   内容示例: PO0FW_TOKENS="pgnfw_xxx,pgnfw_yyy@0"
 #
 # API 说明: 使用 po0 官方 IP 直连端点（Let's Encrypt IP 证书）。
-#   POST https://124.221.69.228/api/firewall/<token>/add[?slot=N]
+#   POST https://43.142.1.200/api/firewall/<token>/add[?slot=N]
 # 服务端按来源 IP 自动识别出口 /24 网段并幂等加白（重复不占坑、不推进淘汰），
 # 因此本脚本无需自行探测出口 IP，也无需给任何域名配置代理直连分流。
 
@@ -227,7 +227,7 @@ if [ -z "$TOKENS" ] || [ -z "$API_BASE" ]; then
   [ -z "$TOKENS" ] && TOKENS="$CONF_TOKENS"
   [ -z "$API_BASE" ] && API_BASE="$CONF_API"
 fi
-API_BASE="${API_BASE:-https://124.221.69.228/api/firewall}"
+API_BASE="${API_BASE:-https://43.142.1.200/api/firewall}"
 
 if [ -z "$TOKENS" ]; then
   printf 'po0fw: 未配置 token。请设置 PO0FW_TOKENS 或写入 %s\n' "$CONF" >&2

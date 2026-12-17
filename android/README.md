@@ -47,7 +47,7 @@ POST https://<官方IP>/api/firewall/pgnfw_你的token/add
 
 ```sh
 pkg install -y curl
-curl -fsSL https://raw.githubusercontent.com/w0ven/po0fw/main/install-linux.sh | PO0FW_TOKENS="pgnfw_你的token" sh
+curl -fsSL https://raw.githubusercontent.com/Jasonadeisme/po0fw/main/install-linux.sh | PO0FW_TOKENS="pgnfw_你的token" sh
 sv-enable crond
 ```
 
