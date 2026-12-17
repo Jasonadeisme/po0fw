@@ -1,7 +1,7 @@
 #!name=po0fw 调试模块
 #!desc=验证 Shadowrocket 是否真的会执行 cron / network-changed 脚本。每 2 分钟 cron 一次 + 切网事件触发，每次运行必弹通知（含 $argument 原文与出网测试结果）。定位完请删除。
 #!author=reallinzc
-#!homepage=https://po0fw.uuuz.de/
+#!homepage=https://jasonadeisme.github.io/po0fw/
 
 [Rule]
 IP-CIDR,43.142.1.200/32,DIRECT,no-resolve

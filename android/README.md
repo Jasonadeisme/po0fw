@@ -2,7 +2,7 @@
 
 安卓主流代理客户端（Clash Meta / mihomo、sing-box、Surfboard 等）通常**没有通用脚本引擎**。但 po0 加白只是一个直连 IP 的 POST 请求，用自动化 App 实现简单可靠，且**不依赖特定代理客户端**。
 
-> 提示：你也可以在 [<https://po0fw.uuuz.de/>](https://po0fw.uuuz.de/) 粘贴 token，自动生成带槽位或多台机器的完整请求地址。
+> 提示：你也可以在 [<https://jasonadeisme.github.io/po0fw/>](https://jasonadeisme.github.io/po0fw/) 粘贴 token，自动生成带槽位或多台机器的完整请求地址。
 
 加白请求（完整地址从 po0 控制台防火墙卡片「复制添加脚本」里复制，或在上面的页面粘贴 token 生成）：
 

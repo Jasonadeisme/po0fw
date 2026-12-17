@@ -4,7 +4,7 @@
   <p><b>po0 防火墙白名单全平台自动维护工具</b></p>
   <p>覆盖 OpenWrt 软路由 · Linux / macOS / Windows · Android · iOS / macOS 六大代理客户端</p>
   <p>
-    <a href="https://po0fw.uuuz.de/"><b>在线配置与一键安装页</b></a>
+    <a href="https://jasonadeisme.github.io/po0fw/"><b>在线配置与一键安装页</b></a>
     &nbsp;·&nbsp;
     <a href="https://wiki.uuuz.de/guide/tutorials/po0fw-whitelist">Wiki 图文教程</a>
     &nbsp;·&nbsp;
@@ -53,7 +53,7 @@ po0「鸡险」机器防火墙仅放行白名单内的最近来源 IP 网段。`
 
 ## 快速安装
 
-前往 **[https://po0fw.uuuz.de/](https://po0fw.uuuz.de/)** 粘贴你的 Token，可直接生成填好参数的各平台命令与请求地址。
+前往 **[https://jasonadeisme.github.io/po0fw/](https://jasonadeisme.github.io/po0fw/)** 粘贴你的 Token，可直接生成填好参数的各平台命令与请求地址。
 
 ### 1. OpenWrt / Kwrt 软路由（推荐）
 
@@ -89,7 +89,7 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "pgnfw_你的token"
 
 ### 4. iOS / macOS 代理客户端模块
 
-推荐通过 **[https://po0fw.uuuz.de/](https://po0fw.uuuz.de/)** 一键唤起客户端导入，或手动复制以下模块地址：
+推荐通过 **[https://jasonadeisme.github.io/po0fw/](https://jasonadeisme.github.io/po0fw/)** 一键唤起客户端导入，或手动复制以下模块地址：
 
 | 客户端 | 模块 / 片段路径 | Token 配置方式 |
 | :--- | :--- | :--- |
