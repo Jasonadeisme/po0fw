@@ -341,8 +341,8 @@ is_retryable_response() {
   body="$3"
   [ "$rc" -ne 0 ] && return 0
   case "$code" in
-    ""|000|5[0-9][0-9]|429) return 0 ;;
-    2[0-9][0-9]|403) return 1 ;;
+    ""|000|5[0-9][0-9]) return 0 ;;
+    2[0-9][0-9]|403|429) return 1 ;;
   esac
   trimmed=$(printf '%s' "$body" | tr -d '\r\n' | sed 's/^[[:space:]]*//')
   case "$trimmed" in

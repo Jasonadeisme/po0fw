@@ -101,7 +101,9 @@ function Invoke-Po0fwApi {
         $retryable = $false
         if ($netErr) {
             $retryable = $true
-        } elseif ($statusCode -ge 500 -or $statusCode -eq 429 -or $statusCode -eq 0) {
+        } elseif ($statusCode -eq 429) {
+            $retryable = $false
+        } elseif ($statusCode -ge 500 -or $statusCode -eq 0) {
             $retryable = $true
         } elseif (($statusCode -lt 200 -or $statusCode -ge 300) -and $statusCode -ne 403 -and $null -eq $parsed) {
             $retryable = $true
